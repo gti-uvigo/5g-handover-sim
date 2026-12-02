@@ -2,24 +2,27 @@ import os
 
 import pandas as pd
 import pytest
+from handover_sim.network import capacity
+from handover_sim import console
+from handover_sim.engine import event_loop
+from handover_sim import inputs
 
-import utils
 
 
 def test_get_datarate():
-    assert utils.get_datarate(20.0e6) == pytest.approx(80.0e6)
+    assert capacity.get_datarate(20.0e6) == pytest.approx(80.0e6)
 
 
 def test_get_datarate_zero_bandwidth():
-    assert utils.get_datarate(0.0) == 0.0
+    assert capacity.get_datarate(0.0) == 0.0
 
 
 def test_apply_penalty_full_time_applies_full_penalty():
-    # Real call sites (simulator_3gpp.py, simulator_3gpp_rel16.py, simulator_sbgh.py) always
+    # Real call sites (a3.py, cho.py, sbgh.py) always
     # pass a single-row Series (from `.iloc[index]`) as connected_gnb.
     connected_gnb = pd.Series({"Latency": 0.010, "Throughput": 100.0})
     penalty_dict = {"Latency": 0.020}
-    result = utils.apply_penalty(connected_gnb, penalty_dict, time=1.0, interval=0.5)
+    result = event_loop.apply_penalty(connected_gnb, penalty_dict, time=1.0, interval=0.5)
     assert result["Latency"] == pytest.approx(0.030)
 
 
@@ -27,25 +30,25 @@ def test_apply_penalty_partial_time_scales_penalty():
     connected_gnb = pd.Series({"Latency": 0.010})
     penalty_dict = {"Latency": 0.020}
     # time < interval -> penalty scaled by time/interval
-    result = utils.apply_penalty(connected_gnb, penalty_dict, time=0.25, interval=0.5)
+    result = event_loop.apply_penalty(connected_gnb, penalty_dict, time=0.25, interval=0.5)
     assert result["Latency"] == pytest.approx(0.010 + 0.020 * 0.5)
 
 
 def test_apply_penalty_ignores_keys_not_in_connected_gnb():
     connected_gnb = pd.Series({"Latency": 0.010})
     penalty_dict = {"Jitter": 0.005}
-    result = utils.apply_penalty(connected_gnb, penalty_dict, time=1.0, interval=0.5)
+    result = event_loop.apply_penalty(connected_gnb, penalty_dict, time=1.0, interval=0.5)
     assert "Jitter" not in result
     assert result["Latency"] == pytest.approx(0.010)
 
 
 def test_apply_penalty_none_connected_gnb_returns_none():
-    assert utils.apply_penalty(None, {"Latency": 0.02}, time=1.0, interval=0.5) is None
+    assert event_loop.apply_penalty(None, {"Latency": 0.02}, time=1.0, interval=0.5) is None
 
 
 def test_apply_penalty_none_penalty_dict_returns_input_unchanged():
     connected_gnb = pd.Series({"Latency": 0.010})
-    result = utils.apply_penalty(connected_gnb, None, time=1.0, interval=0.5)
+    result = event_loop.apply_penalty(connected_gnb, None, time=1.0, interval=0.5)
     assert result["Latency"] == pytest.approx(0.010)
 
 
@@ -53,7 +56,7 @@ def test_get_gnb_data():
     df0 = pd.DataFrame({"Rsrp": [-90, -85]})
     df1 = pd.DataFrame({"Rsrp": [-70, -65]})
     dataframes = [df0, df1]
-    row = utils.get_gnb_data(1, dataframes, 0)
+    row = inputs.get_gnb_data(1, dataframes, 0)
     assert row["Rsrp"] == -70
 
 
@@ -67,11 +70,11 @@ def test_get_gnb_data():
     ],
 )
 def test_format_frequency_numeric(value, expected):
-    assert utils.format_frequency(value) == expected
+    assert console.format_frequency(value) == expected
 
 
 def test_format_frequency_non_numeric():
-    assert utils.format_frequency("not-a-number") == "Invalid input. Please provide a numeric value."
+    assert console.format_frequency("not-a-number") == "Invalid input. Please provide a numeric value."
 
 
 def test_parse_scenario_file(tmp_path):
@@ -84,7 +87,7 @@ def test_parse_scenario_file(tmp_path):
         "0 100.0 200.0 10.0 0 30.0 macro\n"
     )
 
-    scenario_info = utils.parse_scenario_file(str(scenario_file))
+    scenario_info = inputs.parse_scenario_file(str(scenario_file))
 
     assert scenario_info["scenario_dimensions"] == {
         "min_x": 0.0,
@@ -120,7 +123,7 @@ def test_load_dataframes(tmp_path):
             folder.mkdir(parents=True)
             pd.DataFrame({"Rsrp": [ue * 10 + gnb]}).to_csv(folder / "traces.csv", index=False)
 
-    dataframes = utils.load_dataframes(str(tmp_path), nUEs=2, nGnb=2)
+    dataframes = inputs.load_dataframes(str(tmp_path), nUEs=2, nGnb=2)
 
     assert len(dataframes) == 2
     assert len(dataframes[0]) == 2
@@ -129,4 +132,4 @@ def test_load_dataframes(tmp_path):
 
 def test_load_dataframes_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
-        utils.load_dataframes(str(tmp_path), nUEs=1, nGnb=1)
+        inputs.load_dataframes(str(tmp_path), nUEs=1, nGnb=1)

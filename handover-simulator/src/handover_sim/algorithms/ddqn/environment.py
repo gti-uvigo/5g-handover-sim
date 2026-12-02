@@ -1,6 +1,9 @@
-from utils import *
-from simulator_common import apply_channel_simulation
+"""Environment of the DDQN agents: quantized state, actions and reward built from the traces."""
 import numpy as np
+import pandas as pd
+
+from handover_sim.inputs import get_gnb_data
+from handover_sim.network.capacity import SPECTRAL_EFFICIENCY
 
 
 NO_SATURATION = 1 # No saturation oc = 0
@@ -8,7 +11,38 @@ MILD_SATURATION = 2 #  0 < oc < 1- user throughput => 1- oc < user throughput
 HIGH_SATURATION = 3 # 1- user throughput < oc < 1
 EXTREME_SATURATION = 4 # oc = 1
 
-SPECTRAL_EFFICIENCY = 4 # bps/Hz
+
+def quantize_rsrp(rsrp):
+    """RSRP (dBm) to the input value of the agent's network (paper, Table 9)."""
+    if rsrp is None or rsrp <= -120:
+        return 1.0
+    if rsrp <= -100:
+        return 0.75
+    if rsrp <= -80:
+        return 0.5
+    if rsrp <= -60:
+        return 0.25
+    return 0.0
+
+
+def quantize_occupation(occupation):
+    """gNB occupation to the input value of the agent's network (paper, Table 10)."""
+    if occupation <= 0:
+        return 0.0
+    if occupation <= 0.5:
+        return 0.25
+    if occupation <= 0.75:
+        return 0.5
+    if occupation < 1:
+        return 0.75
+    return 1.0
+
+
+# trace fields zeroed for a UE that is not connected
+NO_TRAFFIC_FIELDS = ("Throughput", "TxPacketsDiff", "TxBytesDiff", "RxPacketsDiff", "RxBytesDiff",
+                     "LostPacketsDiff", "LatencySum", "JitterSum")
+
+
 class Environment:
 # class Environment for the ddqn based handover simulator agent
 # This class is used to serve as the environment abstraction for the DQN agent to interact with
@@ -60,18 +94,20 @@ class Environment:
         self.isRecordingTraces = False
         self.penalty_dict = penalty_dict
         self.penalty_time = penalty_time
+        # per UE and gNB arrays of the columns read at every step (iloc on a DataFrame is slow)
+        self._throughput = [[df["Throughput"].to_numpy(dtype=float) for df in ue] for ue in dataframe]
+        self._rsrp = [[df["Rsrp"].to_numpy(dtype=float) for df in ue] for ue in dataframe]
+        self._capacity = [self._gnb_capacity(i) for i in range(len(scenario["gnbs"]))]
+
+    def _gnb_capacity(self, i):
+        band_id = self.scenario["gnbs"][i]["Band_ID"]
+        return next(band["GNB_Bandwidth_Hz"] for band in self.scenario["bands"] if band["Band_ID"] == band_id) * SPECTRAL_EFFICIENCY
     def calculate_datarate_occupation(self, i):
         aggregated_datarate = 0
         for ue in range(len(self.connections)):
             if self.connections[ue] == i:
-                df = get_gnb_data(i,self.dataframe[ue],self.current_interval)
-                thr = df["Throughput"]
-                aggregated_datarate += df["Throughput"]
-        gnb_datarate = next((band["GNB_Bandwidth_Hz"] for band in self.scenario["bands"] if band["Band_ID"] == self.scenario["gnbs"][i]["Band_ID"]), None) * SPECTRAL_EFFICIENCY
-        if gnb_datarate is not None:
-            return aggregated_datarate / gnb_datarate
-        else:
-            return 0
+                aggregated_datarate += self._throughput[ue][i][self.current_interval]
+        return aggregated_datarate / self._capacity[i]
         
         
         
@@ -149,11 +185,8 @@ class Environment:
         """
         rsrp_list = []
         for i in range(len(self.scenario["gnbs"])):
-            df = get_gnb_data(i,self.dataframe[ue_id],self.current_interval)
-            rsrp = df["Rsrp"]
-            if rsrp == None:
-                rsrp = float("-inf")
-            rsrp_list.append(rsrp)
+            rsrp = self._rsrp[ue_id][i][self.current_interval]
+            rsrp_list.append(float("-inf") if np.isnan(rsrp) else rsrp)
         return rsrp_list
         
             
@@ -177,37 +210,9 @@ class Environment:
         Returns:
             pandas.DataFrame: The observation data for the UE, including gNB information.
         """
-        observation_list = self.__get_rsrp(ue_id)
-        # discretize the RSRP values
-        # 0 if RSRP < -60 dBm, 1 if -60 < RSRP < -80, 2 if -80 < RSRP < -100, 3 if -100 < RSRP < -120, 4 if RSRP > -120
-        for i in range(len(observation_list)):
-            if observation_list[i] < -60:
-                observation_list[i] = 0
-            elif observation_list[i] < -80:
-                observation_list[i] = 1
-            elif observation_list[i] < -100:
-                observation_list[i] = 2
-            elif observation_list[i] < -120:
-                observation_list[i] = 3
-            else:
-                observation_list[i] = 4
+        observation_list = [quantize_rsrp(r) for r in self.__get_rsrp(ue_id)]
         observation_list.append(self.connections[ue_id])
-        # add the gNB occupation to the observation
-        # observation_list.extend(self.gnb_occupation)
-        # 0 if the gNB is not occupied, 1 if 0,5< occupation < 1, 2 if 0.5 < occ < 0.75 , 3 if 0.75 < occ < 1 , 4 if occ > 1
-        for i in range(len(self.gnb_occupation)):
-            if self.gnb_occupation[i] == 0:
-                observation_list.append(0)
-            elif self.gnb_occupation[i] < 0.5:
-                observation_list.append(1)
-            elif self.gnb_occupation[i] < 0.75:
-                observation_list.append(2)
-            elif self.gnb_occupation[i] < 1:
-                observation_list.append(3)
-            else:
-                observation_list.append(4)
-
-        
+        observation_list.extend(quantize_occupation(o) for o in self.gnb_occupation)
         observation = np.array(observation_list).astype(np.float32)
         return observation
         
@@ -238,12 +243,14 @@ class Environment:
         Returns:
             None
         """
+        # An action decided with the observation of interval k takes effect at interval k+1 (as the
+        # A3, CHO and SBGH decisions do), so admission, occupation and the recorded row use k+1.
+        self.current_interval += 1
         # take action for each UE and consolidate the actions if the occupation is less than 1, if not maintain the previous action
         for i in range(len(self.ue_actions)):
             if self.ue_actions[i] != -1:
-                ue_datarate = get_gnb_data(self.ue_actions[i],self.dataframe[i],self.current_interval)["Throughput"]
-                gnb_datarate = next((band["GNB_Bandwidth_Hz"] for band in self.scenario["bands"] if band["Band_ID"] == self.scenario["gnbs"][self.ue_actions[i]]["Band_ID"]), None) *SPECTRAL_EFFICIENCY
-                oc_contrib = ue_datarate / gnb_datarate
+                ue_datarate = self._throughput[i][self.ue_actions[i]][self.current_interval]
+                oc_contrib = ue_datarate / self._capacity[self.ue_actions[i]]
                 occupation = self.calculate_datarate_occupation(self.ue_actions[i])
                 if self.consolidate_directly or occupation < 0.99 - oc_contrib:
                     self.connections[i] = self.ue_actions[i]
@@ -253,16 +260,10 @@ class Environment:
 
             
                 # add the level of external saturation to the gNB occupation
-        print(f"Interval: {self.current_interval} {self.timer} {self.connections} {self.gnb_occupation}, {self.saturationLevel}, {self.saturationCounter}")
         self.saturationCounter += 1
         # update the timer
         self.timer += self.interval_duration
         if self.isRecordingTraces:
-            self.get_internal_actions()
-
-        # update the current interval
-        self.current_interval +=1
-        if self.isRecordingTraces and self.is_done():
             self.get_internal_actions()
 
 
@@ -272,10 +273,17 @@ class Environment:
         """
         self.current_interval = 0 
         self.timer = 0
-        self.ue_actions = [-1] * self.nUes
-        self.connections = [-1] * self.nUes
-        self.gnb_occupation = [0] * len(self.scenario["gnbs"])
-    
+        self.handover_timer = [0] * self.nUes
+        self.saturationCounter = 0
+        # in interval 0 every UE attaches to its strongest gNB, with no handover and no penalty
+        self.connections = [self._strongest_gnb(ue) for ue in range(self.nUes)]
+        self.ue_actions = self.connections.copy()
+        self.gnb_occupation = [self.calculate_datarate_occupation(i) for i in range(len(self.scenario["gnbs"]))]
+
+    def _strongest_gnb(self, ue_id):
+        rsrp = self.__get_rsrp(ue_id)
+        return int(np.argmax(rsrp)) if max(rsrp) > float("-inf") else -1
+
     def is_done(self):
         """
         Check if the simulation is done.
@@ -335,8 +343,15 @@ class Environment:
         i = 0        
         for a in self.actions:
             for ue in range(len(a)):
-                trace = get_gnb_data(a[ue],self.dataframe[ue],i)
+                # a UE that is not admitted anywhere (-1) carries no traffic in this interval
+                trace = get_gnb_data(max(a[ue], 0),self.dataframe[ue],i)
                 trace = trace.copy()
+                if a[ue] == -1:
+                    for key in NO_TRAFFIC_FIELDS:
+                        if key in trace.index:
+                            trace[key] = 0
+                    trace["Distance"] = None
+                    trace["Rsrp"] = None
                 previous_actions = self.actions[i-1] if i > 0 else None
                 # adapt the trace to the format of the traces
                 trace["GNodeB"] =a[ue]
@@ -376,24 +391,18 @@ class Environment:
                     previous_handover = 0
                 if previous_actions is not None:
                     previous_action = previous_actions[ue]
-                    if previous_action != a[ue]:
+                    # the first admission (-1 -> gNB) is an attachment, not a handover
+                    if previous_action != a[ue] and previous_action != -1:
                         trace["Handovers"] = previous_handover + 1
                         self.handover_timer[ue] = self.penalty_time
                     else:
                         trace["Handovers"] = previous_handover
                 else:
                     trace["Handovers"] = previous_handover
-                if self.handover_timer[ue] > 0:
-                    penalty_dict = {}
-                    penalty_dict["Latency"] = 0.020
-                    
-                    if self.handover_timer[ue] >= self.interval_duration:
-                        # apply the penalty
-                        for key in self.penalty_dict:
-                            trace[key] += penalty_dict[key]
-                    else:
-                        for key in self.penalty_dict:
-                            trace[key] += penalty_dict[key] * (self.handover_timer[ue] / self.interval_duration)
+                if self.handover_timer[ue] > 0 and self.penalty_dict:
+                    fraction = min(1.0, self.handover_timer[ue] / self.interval_duration)
+                    for key, value in self.penalty_dict.items():
+                        trace[key] += value * fraction
                     self.handover_timer[ue] -= self.interval_duration
 
 

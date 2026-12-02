@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from environment import Environment
+from handover_sim.algorithms.ddqn.environment import Environment
 
 
 def make_gnb_df(throughput, rsrp, n_rows=2):
@@ -64,9 +64,10 @@ def test_reset_restores_initial_state(scenario):
 
     env.reset()
 
-    assert env.ue_actions == [-1]
-    assert env.connections == [-1]
-    assert env.gnb_occupation == [0, 0]
+    # interval 0: the UE attaches to the gNB with the strongest RSRP
+    assert env.ue_actions == [0]
+    assert env.connections == [0]
+    assert env.gnb_occupation == [pytest.approx(10.0e6 / 80.0e6), 0]
     assert env.current_interval == 0
     assert env.timer == 0
 
@@ -112,18 +113,65 @@ def test_calculate_bandwidth_occupation_consolidated_based_on_connections(scenar
     assert occupation_gnb0 == pytest.approx(user_bw / gnb_bw)
 
 
-def test_get_observation_discretizes_rsrp_and_occupation(scenario):
-    # Bucketing is by successive `< threshold` checks (-60/-80/-100/-120), so a value
-    # that is *more* negative than -60 (e.g. -90) hits the first branch (bucket 0),
-    # while a value *less* negative than -60 (e.g. -50) falls through to the last (bucket 4).
+@pytest.mark.parametrize("rsrp, expected", [
+    (-50, 0.0), (-60, 0.25), (-70, 0.25), (-80, 0.5), (-90, 0.5), (-100, 0.75), (-110, 0.75),
+    (-120, 1.0), (-130, 1.0), (float("-inf"), 1.0),
+])
+def test_get_observation_quantizes_rsrp_as_table_9(scenario, rsrp, expected):
+    env = make_environment(scenario, [[(10.0e6, rsrp), (0, -50)]])
+    assert env.get_observation(0)[0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("occupation, expected", [
+    (0, 0.0), (0.3, 0.25), (0.5, 0.25), (0.6, 0.5), (0.75, 0.5), (0.9, 0.75), (1.0, 1.0), (1.7, 1.0),
+])
+def test_get_observation_quantizes_occupation_as_table_10(scenario, occupation, expected):
+    env = make_environment(scenario, [[(10.0e6, -70), (0, -90)]])
+    env.gnb_occupation = [0, occupation]
+    assert env.get_observation(0)[-1] == pytest.approx(expected)
+
+
+def test_get_observation_layout_has_2g_plus_1_inputs(scenario):
+    # [rsrp gNB0, rsrp gNB1, serving gNB id, occupation gNB0, occupation gNB1]
     env = make_environment(scenario, [[(10.0e6, -50), (0, -90)]])
     env.connections[0] = 1
-    env.gnb_occupation = [0, 0.6]  # bucket 0, bucket 2
+    env.gnb_occupation = [0, 0.6]
+    np.testing.assert_array_equal(env.get_observation(0), np.array([0, 0.5, 1, 0, 0.5], dtype=np.float32))
 
-    observation = env.get_observation(0)
 
-    # [rsrp_gnb0_bucket, rsrp_gnb1_bucket, connection, occupation_gnb0_bucket, occupation_gnb1_bucket]
-    np.testing.assert_array_equal(observation, np.array([4, 0, 1, 0, 2], dtype=np.float32))
+def make_trace_environment(scenario, per_gnb, interval_duration=0.1):
+    """Environment with full ns-3 trace columns, one UE, two intervals."""
+    dataframe = [[make_gnb_df(thr, rsrp).assign(
+        TxPacketsDiff=10, TxBytesDiff=1000, RxPacketsDiff=10, RxBytesDiff=1000, LostPackets=0)
+        for thr, rsrp in per_gnb]]
+    return Environment(dataframe=dataframe, intervals=[0, 1], scenario=scenario, nUes=1,
+                       interval_duration=interval_duration, packet_size=100)
+
+
+def test_traces_of_unconnected_ue_carry_no_traffic(scenario):
+    # A UE that is not admitted anywhere must not get the traffic of the last gNB (index -1).
+    env = make_trace_environment(scenario, [(10.0e6, -70), (60.0e6, -90)])
+    env.start_trace_recording()
+    env.get_internal_actions()  # connections are still [-1]
+    traces = env.get_traces()
+    row = traces[0].iloc[0]
+    assert row["GNodeB"] == -1
+    assert row["Throughput"] == 0
+    assert row["RxBytesDiff"] == 0
+
+
+def test_traces_apply_the_configured_handover_penalty(scenario):
+    env = make_trace_environment(scenario, [(10.0e6, -70), (10.0e6, -70)])
+    env.penalty_dict = {"Latency": 0.05}
+    env.penalty_time = 0.1
+    env.start_trace_recording()
+    env.connections = [0]
+    env.get_internal_actions()
+    env.connections = [1]
+    env.get_internal_actions()
+    traces = env.get_traces()
+    assert traces[0]["Latency"].tolist() == pytest.approx([0.01, 0.06])
+    assert traces[0]["Handovers"].tolist() == [0, 1]
 
 
 def test_step_admits_ues_sequentially_and_updates_occupation(scenario):

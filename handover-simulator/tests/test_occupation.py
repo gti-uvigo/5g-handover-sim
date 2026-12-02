@@ -2,8 +2,8 @@ import math
 
 import pandas as pd
 import pytest
+from handover_sim.network import occupation
 
-import occupation
 
 
 def test_calculate_occupation():

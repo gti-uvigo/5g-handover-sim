@@ -1,8 +1,8 @@
 FROM ubuntu:24.04
 
 # Install dependencies
-
-RUN apt update
+# apt-get update runs in the same layer as each install: a cached update layer would point
+# to package versions that the mirrors no longer have
 
 # Setup Localtime
 
@@ -10,9 +10,9 @@ RUN ln -fs /usr/share/zoneinfo/Europe/Madrid /etc/localtime
 
 # Handling installation of the tzdata package separately as it is problematic
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y tzdata
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y tzdata
 
-RUN apt install -y \
+RUN apt-get update && apt-get install -y \
         g++ \
         python3 \
         python3-pip\

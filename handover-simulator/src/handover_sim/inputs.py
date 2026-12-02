@@ -1,55 +1,9 @@
+"""Inputs of the simulator: the scenario file (sc.txt) and the ns-3 traces of every UE towards every gNB."""
 import os
+
 import pandas as pd
-import logging
 
-DECISION_PARAMETER = "Rsrp"
-PARAMETERS_FILE_NAME ="parameters.json"
-RESULTS_FILE_NAME ="results.csv"
-
-MAX_DATARATE_PER_BANDWIDTH_REFERENCE = 98e6 #  aprox 77  Mbps
-BANDWIDTH_REFERENCE = 20.0e6 # 20 MHz
-SPECTRAL_EFFICIENCY = 4 # bps/Hz
-# Max datarate is 75 Mbps, which is 7.5e7 bits per second per each 20 MHz bandwidth block (being almost lineal with the amount of bandwidth)
-
-def clear_terminal():
-    """Clear the terminal screen.
-    
-    Args:
-        None
-    Returns:
-        None
-    """
-    if os.name == 'nt':  # For Windows
-        _ = os.system('cls')
-    else:  # For Linux and Mac
-        _ = os.system('clear')
-
-# Function to calculate the datarate based on the bandwidth
-
-def get_datarate(bandwidth=float):
-    """Calculate the maximum datarate expected from a ns-3/5G-LENA connection with a given bandwidth.
-    
-    Args:
-        bandwidth (float): The bandwidth in Hz.
-        
-    Returns:
-        float: The maximum datarate in bits per second.
-    """
-    return SPECTRAL_EFFICIENCY * bandwidth
-
-def apply_penalty(connected_gnb, penalty_dict, time, interval):
-
-    if connected_gnb is not None and penalty_dict is not None:
-            for key in penalty_dict:
-                if key in connected_gnb:
-                    if time > interval:
-                        penalty_value = penalty_dict[key]
-                    else:
-                        penalty_value = penalty_dict[key] * (time / interval)
-                        
-                    connected_gnb.loc[key] += penalty_value
-
-    return connected_gnb
+PARAMETERS_FILE_NAME = "parameters.json"
 
 
 def get_gnb_data(gnb_id,dataframes, index):
@@ -64,7 +18,6 @@ def get_gnb_data(gnb_id,dataframes, index):
         DataFrame: The data of the gNB for the given interval.
     """
     return  dataframes[gnb_id].iloc[index]
-
 
 
 def parse_scenario_file(filename):
@@ -156,25 +109,24 @@ def parse_scenario_file(filename):
 
     return scenario_info
 
-def format_frequency(frequency):
-    """Format a frequency in Hz, kHz, MHz or GHz.
-    Args:
-        frequency (int, float): The frequency to be formatted.
 
-    Returns:
-        str: The formatted frequency.
+def per_interval_mean(df, column):
+    """Per-interval mean of a column that ns-3 writes as a running mean since t=0.
+
+    sim.cc stores LatencySum = delaySum / rxPackets and JitterSum = jitterSum / rxPackets with
+    FlowMonitor's cumulative counters. With Rx = RxPackets (cumulative):
+    X_int[i] = (X[i] * Rx[i] - X[i-1] * Rx[i-1]) / (Rx[i] - Rx[i-1]); the first row keeps X[0],
+    and an interval without received packets gets 0.
     """
-    if isinstance(frequency, (int, float)):
-        if frequency < 1e3:
-            return f"{frequency:.2f} Hz"
-        elif frequency < 1e6:
-            return f"{frequency/1e3:.2f} kHz"
-        elif frequency < 1e9:
-            return f"{frequency/1e6:.2f} MHz"
-        else:
-            return f"{frequency/1e9:.2f} GHz"
-    else:
-        return "Invalid input. Please provide a numeric value."
+    rx = df["RxPackets"].astype(float)
+    total = df[column].astype(float) * rx
+    d_rx = rx.diff()
+    d_total = total.diff()
+    d_rx.iloc[0] = rx.iloc[0]
+    d_total.iloc[0] = total.iloc[0]
+    out = (d_total / d_rx.where(d_rx > 0)).fillna(0.0)
+    return out
+
 
 def load_dataframes(traces_sim_folder, nUEs, nGnb):
     """
@@ -189,7 +141,7 @@ def load_dataframes(traces_sim_folder, nUEs, nGnb):
         FileNotFoundError: If the file is not found.
 
     Returns:
-        list: A list of lists of dataframes.
+        list: A list of lists of dataframes (LatencySum and JitterSum converted by per_interval_mean).
     """
     dataframes = []
     for iUE in range(nUEs):
@@ -198,6 +150,10 @@ def load_dataframes(traces_sim_folder, nUEs, nGnb):
             file_name = os.path.join(traces_sim_folder, str(iUE), str(iGnb), "traces.csv")
             if os.path.isfile(file_name):
                 df = pd.read_csv(file_name)
+                # LatencySum and JitterSum come cumulative from ns-3; every consumer wants the interval value
+                for column in ("LatencySum", "JitterSum"):
+                    if column in df.columns and "RxPackets" in df.columns:
+                        df[column] = per_interval_mean(df, column)
                 node_dataframes.append(df)
             else:
                 raise FileNotFoundError(f"File {file_name} not found.")
@@ -206,30 +162,31 @@ def load_dataframes(traces_sim_folder, nUEs, nGnb):
             
 
 
-def debug_dataframes(dataframes):
-    for index, df in enumerate(dataframes):
-        logging.debug(f"Data from File {index + 1}:")
-        logging.debug(df.head())
 
 
+def frequency_range(frequency_hz):
+    """3GPP frequency range of a carrier: FR1 (410 MHz - 7.125 GHz), FR2 (24.25 - 52.6 GHz) or Unknown."""
+    frequency_ghz = frequency_hz / 1e9
+    if 0.41 <= frequency_ghz <= 7.125:
+        return "FR1"
+    if 24.25 <= frequency_ghz <= 52.6:
+        return "FR2"
+    return "Unknown"
 
-def print_progress(iteration=int, total=int, prefix='', suffix='', decimals=1, length=100, fill='█'):
+
+def gnb_frequency_ranges(scenario):
+    """FR1 / FR2 / Unknown of every gNB of the scenario, from the band it uses."""
+    return [frequency_range(scenario["bands"][gnb["Band_ID"]]["Central_Frequency_Hz"]) for gnb in scenario["gnbs"]]
+
+
+def add_diff_columns(dataframes, interval):
+    """Per-interval *Diff columns and Throughput (bps) of every trace, in place.
+
+    ns-3 writes the packet and byte counters cumulative; the first interval keeps the value itself.
     """
-    Call in a loop to create terminal progress bar
-    
-    Args:
-        iteration   - Required  : current iteration (Int)
-        total       - Required  : total iterations (Int)
-        prefix      - Optional  : prefix string (Str)
-        suffix      - Optional  : suffix string (Str)
-        decimals    - Optional  : positive number of decimals in percent complete (Int)
-        length      - Optional  : character length of bar (Int)
-        fill        - Optional  : bar fill character (Str)
-    
-    """
-    percent = ("{0:." + str(decimals) + "f}").format(100 * (iteration / float(total)))
-    filled_length = int(length * iteration // total)
-    bar = fill * filled_length + '-' * (length - filled_length)
-    print('\r%s |%s| (%s/%s) %s%% %s' % (prefix, bar, iteration, total ,percent, suffix), end = '\r')
-    if iteration == total: 
-        print()
+    for ue_dataframes in dataframes:
+        for df in ue_dataframes:
+            for column in ("TxPackets", "TxBytes", "RxPackets", "RxBytes", "LostPackets"):
+                df[column + "Diff"] = df[column].diff()
+                df.loc[0, column + "Diff"] = df.loc[0, column]
+            df["Throughput"] = (df["RxBytesDiff"] * 8) / interval

@@ -7,7 +7,7 @@ if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
 # keras/tensorflow are not test dependencies of this repo but are imported at
-# module scope by dqn.py / simulator_gti_dqn.py. Stub them out so those modules
+# module scope by the DDQN modules. Stub them out so those modules
 # can be imported without the real (heavy) libraries installed.
 if "tensorflow" not in sys.modules:
     tf_stub = types.ModuleType("tensorflow")
@@ -53,3 +53,31 @@ def scenario():
              "Transmission_Power_dBm": 30.0, "Type": "macro"},
         ],
     }
+
+
+def make_context(tmp_path, scenario, sim_dataframes, intervals, **kwargs):
+    from handover_sim.engine.context import SimulationContext
+    params = dict(nUEs=len(sim_dataframes), nGnbs=len(sim_dataframes[0]), interval=0.1, intervals=intervals,
+                  simDataframes=sim_dataframes, scenario=scenario, output_folder=str(tmp_path))
+    params.update(kwargs)
+    return SimulationContext(**params)
+
+
+def make_full_trace(n, throughput, rsrp, interval=0.1):
+    """ns-3 trace of one UE-gNB pair with every column the simulators read (Diff and Throughput
+    columns included, as the CLI adds them after loading)."""
+    import numpy as np
+    import pandas as pd
+    times = np.round(np.arange(n) * interval, 6)
+    rx_bytes = np.asarray(throughput, dtype=float) * interval / 8
+    rx_packets = np.floor(rx_bytes / 1000)
+    df = pd.DataFrame({
+        "Time": times, "Rsrp": rsrp, "Throughput": throughput,
+        "TxPackets": np.cumsum(rx_packets), "TxBytes": np.cumsum(rx_bytes),
+        "RxPackets": np.cumsum(rx_packets), "RxBytes": np.cumsum(rx_bytes),
+        "LostPackets": 0, "LatencySum": 0.01, "LatencyLast": 0.01, "JitterSum": 0.001,
+        "Distance": 50.0, "UE Position": "(0,0)", "System Time": times,
+        "TxPacketsDiff": rx_packets, "TxBytesDiff": rx_bytes, "RxPacketsDiff": rx_packets,
+        "RxBytesDiff": rx_bytes, "LostPacketsDiff": 0,
+    })
+    return df

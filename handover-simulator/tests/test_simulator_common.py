@@ -3,9 +3,9 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from handover_sim.network import capacity
+from handover_sim.engine import results
 
-import simulator_common
-import utils
 
 
 def make_ue_row(gnodeb, throughput=10.0e6, latency=0.01, rx_packets_diff=100,
@@ -31,12 +31,12 @@ def test_simulate_gnb_aggregates_connected_ue_metrics(scenario):
     ue1_df = pd.DataFrame([make_ue_row(1), make_ue_row(1)])
     ueResults_df = [ue0_df, ue1_df]
 
-    gnb_results = simulator_common.simulate_gnb(
+    gnb_results = results.simulate_gnb(
         gnb=0, intervals=intervals, nUEs=2, ueResults_df=ueResults_df,
         scenario=scenario, packetSize=100
     )
 
-    gnb_capacity = utils.get_datarate(scenario["bands"][0]["GNB_Bandwidth_Hz"])
+    gnb_capacity = capacity.get_datarate(scenario["bands"][0]["GNB_Bandwidth_Hz"])
     assert len(gnb_results) == 2
     first, second = gnb_results
     assert first["ConnectedUEs"] == 1
@@ -47,9 +47,9 @@ def test_simulate_gnb_aggregates_connected_ue_metrics(scenario):
     assert first["LostPackets"] == 1
     assert first["RxPacketsDiff"] == 100
 
-    # accumulated counters: first interval has nothing accumulated yet (based on prior intervals)
-    assert first["RxPacketsAcc"] == 0
-    assert second["RxPacketsAcc"] == 100
+    # accumulated counters include the current interval
+    assert first["RxPacketsAcc"] == 100
+    assert second["RxPacketsAcc"] == 200
 
 
 def test_simulate_gnb_returns_zeroed_row_when_no_ue_connected(scenario):
@@ -57,7 +57,7 @@ def test_simulate_gnb_returns_zeroed_row_when_no_ue_connected(scenario):
     ue0_df = pd.DataFrame([make_ue_row(1)])  # connected to gNB 1, never gNB 0
     ueResults_df = [ue0_df]
 
-    gnb_results = simulator_common.simulate_gnb(
+    gnb_results = results.simulate_gnb(
         gnb=0, intervals=intervals, nUEs=1, ueResults_df=ueResults_df,
         scenario=scenario, packetSize=100
     )
@@ -75,7 +75,7 @@ def test_simulate_user_restricted_zeroes_metrics_when_unconnected():
     ueResults_df = [ue_data]
     gnb_results_list = [pd.DataFrame([{"Occupation": 0.0}])]
 
-    result = simulator_common.simulate_user_restricted(
+    result = results.simulate_user_restricted(
         ueResults_df, gnb_results_list, ue=0, intervals=[0], packetSize=100
     )
 
@@ -90,9 +90,9 @@ def test_simulate_user_restricted_applies_gnb_occupation_when_connected():
          "RxPacketsDiff": 50, "RxBytesDiff": 5000, "LostPackets": 0},
     ])
     ueResults_df = [ue_data]
-    gnb_results_list = [pd.DataFrame([{"Occupation": 0.5}])]
+    gnb_results_list = [pd.DataFrame([{"Occupation": 0.5, "GnbCapacity": 100.0e6}])]
 
-    result = simulator_common.simulate_user_restricted(
+    result = results.simulate_user_restricted(
         ueResults_df, gnb_results_list, ue=0, intervals=[0], packetSize=100
     )
 

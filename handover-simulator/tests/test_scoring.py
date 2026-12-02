@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
+from handover_sim.network import scoring
 
-import scoring
 
 
 def test_calculate_score_returns_zero_when_no_connected_gnb(scenario):

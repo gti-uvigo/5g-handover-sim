@@ -14,7 +14,7 @@ SPAWN_POINTS
 6
 
 LEGAL_PATHS
-# to from list of values
+# from to waypoints of the path (the last one is "to")
 0 2 1 2
 0 5 1 3 4 5
 0 6 1 3 4 6
