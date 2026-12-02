@@ -1,0 +1,24 @@
+{
+  "name": "5g-handover-sim-website",
+  "private": true,
+  "description": "Documentation website of the 5G handover simulator (docs/ rendered with Docusaurus)",
+  "scripts": {
+    "start": "docusaurus start",
+    "build": "docusaurus build",
+    "serve": "docusaurus serve",
+    "clear": "docusaurus clear"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "3.1.1",
+    "katex": "0.16.47",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rehype-katex": "7.0.1",
+    "remark-math": "6.0.0"
+  },
+  "engines": {
+    "node": ">=20.0"
+  }
+}

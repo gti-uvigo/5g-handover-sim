@@ -35,6 +35,15 @@ SBGH and the multi-agent DDQN are proposed in the paper in [Citation](#citation)
 | [docs/scenario-format.md](docs/scenario-format.md) | `sc.txt` (area, bands, gNBs) and `wp.txt` (UE routes) |
 | [docs/outputs.md](docs/outputs.md) | Trace and result files and their columns |
 
+The same pages are published as a website built with Docusaurus (`website/`, deployed to GitHub Pages
+by `.github/workflows/website.yml`). To browse it locally:
+
+```bash
+cd website
+npm ci
+npm start          # http://localhost:3000/5g-handover-sim/
+```
+
 ## Installation
 
 ### Docker (recommended)

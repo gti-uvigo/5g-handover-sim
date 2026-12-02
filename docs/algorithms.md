@@ -20,7 +20,9 @@ Implements the standard handover procedure defined in 3GPP TS 36.331 / TS 38.331
 
 An A3 event fires when:
 
-$$\text{RSRP}_\text{neighbour} - \text{RSRP}_\text{serving} > \text{Hys} + \text{A3Offset}$$
+$$
+\text{RSRP}_\text{neighbour} - \text{RSRP}_\text{serving} > \text{Hys} + \text{A3Offset}
+$$
 
 (TS 38.331 5.5.4.4, Inequality A3-1, strict, with the cell and object offsets at 0.) As in TS 38.331
 5.5.4.1, the entering condition must be fulfilled for all measurements taken during the TTT, and every
@@ -100,8 +102,9 @@ A cell that is not a candidate can never be the target, and a candidate needs th
 
 Every gNB gets a score from its trace row (`network/scoring.py`) and the UE goes to the best candidate.
 
-$$\text{score} = \alpha \cdot \frac{\text{BW}_\text{user}}{\text{BW}_\text{max}} \cdot p(\text{RSRP}),
-\qquad p = \begin{cases} 1 & \text{RSRP} > -80 \text{ dBm} \\ \frac{\text{RSRP} + 100}{20} & \text{otherwise} \end{cases}$$
+$$
+\text{score} = \alpha \cdot \frac{\text{BW}_\text{user}}{\text{BW}_\text{max}} \cdot p(\text{RSRP}), \qquad p = \begin{cases} 1 & \text{RSRP} > -80 \text{ dBm} \\ \frac{\text{RSRP} + 100}{20} & \text{otherwise} \end{cases}
+$$
 
 - $\text{BW}_\text{user}$: `User_Bandwidth_Hz` of the band of the gNB ([scenario file](scenario-format.md)),
   $\text{BW}_\text{max}$ = 2 GHz.
@@ -194,7 +197,9 @@ agent draws from its own generator seeded with `--seed`, so a run is reproducibl
 3. The experience $(s, a, r, s', \text{done})$ is stored in the replay buffer.
 4. After accumulating sufficient experience, a minibatch is sampled and the policy network is updated using the DDQN target:
 
-$$y = r + \gamma \cdot Q(s', \arg\max_{a'} Q(s', a'; \theta); \theta^-)$$
+$$
+y = r + \gamma \cdot Q(s', \arg\max_{a'} Q(s', a'; \theta); \theta^-)
+$$
 
 5. Every `sync_rate` replays the target network weights $\theta^-$ are copied from the policy network.
 
