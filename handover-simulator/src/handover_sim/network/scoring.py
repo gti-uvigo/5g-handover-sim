@@ -3,7 +3,7 @@
 # This file contains the scoring functions for the handover simulator.
 import math
 # Constants
-BW_MAX = 400.0 * 10**6  # 400 MHz
+BW_MAX = 2.0 * 10**9  # 2 GHz (paper Table 6)
 F_MAX = 74.0 * 10**9  # 74 GHz
 
 
@@ -15,7 +15,7 @@ def calculate_score(user_data, scenario_data, connected_gnb, alpha,beta):
     
         user_data (DataFrame): The user data for the UE, containing the data for the simulation of each connection. Format: the same as the ns-3 csv traces
         
-        scenario_data (DataFrame): The scenario data for the cell. Format: scenario_info dictionary as defined in the utils.py file.
+        scenario_data (DataFrame): The scenario data for the cell. Format: scenario_info dictionary as returned by inputs.parse_scenario_file.
 
     Returns:
     

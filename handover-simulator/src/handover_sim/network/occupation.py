@@ -118,7 +118,9 @@ def apply_channel_simulation(interval_data=None, occupation=float, gnb_capacity=
 
     lost_packets_sim = min(calculate_lost_packets(occupation, rx_packets_diff,0), rx_packets_diff)
     rx_packets_diff -= lost_packets_sim
-    rx_bytes_diff -= lost_packets_sim * packet_length
+    # RxBytes include the headers (1028 B per packet in real traces), packet_length is only the payload
+    bytes_per_packet = interval_data["RxBytesDiff"] / interval_data["RxPacketsDiff"] if interval_data["RxPacketsDiff"] > 0 else packet_length
+    rx_bytes_diff -= lost_packets_sim * bytes_per_packet
     interval_data = interval_data.copy()
 
     interval_data["Throughput"] = throughput

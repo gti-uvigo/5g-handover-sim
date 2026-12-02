@@ -1,146 +1,104 @@
-# Configuration Reference
+# Configuration
 
-`main.py` accepts configuration through **command-line arguments** or a **YAML file** (via `--config`). When both are supplied, the YAML file values take precedence.
-
----
-
-## Running with default settings
+The CLI is `python -m handover_sim`, run from `handover-simulator/src` (the default `--sc` and `--wp` paths are
+relative to that folder). `python -m handover_sim --help` lists every option.
 
 ```bash
 cd handover-simulator/src
-python3 main.py
+python3 -m handover_sim                                   # new ns-3 run, then every algorithm
+python3 -m handover_sim --trace ../traces/<run-folder>    # reuse ns-3 traces
+python3 -m handover_sim --config my_experiment.yaml
 ```
 
----
+## Options
 
-## Using a YAML configuration file
+### ns-3 run
 
-```bash
-python3 main.py --config my_experiment.yaml
-```
+Used only when the CLI runs ns-3 (no `--trace`); they are recorded in `parameters.json`.
 
-Example `my_experiment.yaml`:
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--nUEs` | `5` | Number of UEs (one ns-3 process per UE and gNB) |
+| `--simTime` | `10` | Simulated time (s) |
+| `--int` | `0.1` | Interval between two trace lines (s); also the time step of the handover simulation |
+| `--seed` | `1234` | ns-3 seed of UE i is `seed + i`; it also drives the waypoint choices of that UE. In the handover simulation it seeds the DDQN agents (A3, CHO and SBGH are deterministic) |
+| `--sc` | `../../handover-simulator/scenario/sc.txt` | [Scenario file](scenario-format.md) |
+| `--wp` | `../../handover-simulator/waypoints/wp.txt` | [Waypoints file](scenario-format.md#waypoints-file-wptxt); `--wp ""` gives a random walk |
+| `--tolerance` | `1` | Distance (m) at which a waypoint counts as reached |
+| `--speed` | `10` | Random walk only: UE speed (m/s). With waypoints the speed comes from `SPEED_INTERVAL` |
+| `--trayectoryTime` | `5` | Random walk only: time between two direction changes (s) |
+| `--packetSize` | `1000` | UDP payload (bytes) |
+| `--bitRate` | `380e6` | Downlink UDP rate offered to the UE (bit/s) |
+| `--MaxPackets` | `0` | Packets sent per flow, 0 = unlimited |
+| `--errorModel` | `ns3::NrEesmCcT1` | 5G-LENA error model: `ns3::NrEesmCcT1`, `ns3::NrEesmCcT2`, `ns3::NrEesmIrT1`, `ns3::NrEesmIrT2`, `ns3::NrLteMiErrorModel` |
+| `--logging` | `0` | 1: enables the ns-3 `UdpClient`/`UdpServer` log components (they print only in a debug build of ns-3) and prints the ns-3 paths |
+| `--gnb` | `0` | Accepted but not used (each ns-3 process gets its gNB from the CLI) |
+
+### Handover simulation
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--trace` | | Existing trace folder: skips ns-3 and reads its `parameters.json` |
+| `--output` | trace folder | With `--trace`: write `results/<algorithm>/` here and copy `parameters.json` |
+| `--algorithms` | all | Comma separated subset of `3GPP_A3,3GPP_REL16_CHO,SBGH,ideal-SBGH,DDQN`; they always run in this order |
+| `--workers` | CPU count | Processes of the per-UE pool of A3 and CHO (each holds a copy of the traces) |
+| `--Hys` | `5` | A3 hysteresis (dB) |
+| `--A3Offset` | `3` | A3 offset (dB) |
+| `--ttt` | `0.1` | Time to trigger (s) |
+| `--NrMeasureInt` | `0.1` | Time between two measurements of A3 and CHO (s) |
+| `--HOInterval` | `0.1` | Duration of the handover penalty (s); A3 and CHO do not start another handover until it ends |
+| `--alpha` | `5000` | SBGH score weight (see [algorithms](algorithms.md#3-score-based-greedy-handover-sbgh)) |
+| `--beta` | `1000` | Passed to the SBGH score, which does not use it |
+| `--run` | `$RUN` or `1` | Repetition index of the DDQN random streams: runs with the same `--seed` and another `--run` are independent repetitions |
+| `--ddqn-weights` | | Folder with trained agents `agent_<i>_{policy,target}.npz`; UE i uses agent i mod n. Without it the agents are first trained on the trace |
+| `--ddqn-train-only` | | Only train the DDQN agents on the trace and save them in this folder |
+| `--ddqn-episodes` | `900` | Offline DDQN training episodes |
+| `--ddqn-online-replay-every` | `100` | Intervals between two replays of the online learning during the DDQN evaluation; 0 freezes the trained agents |
+| `--config` | | YAML file, see below |
+
+With `--trace`, `Hys`, `A3Offset`, `NrMeasureInt` and the time to trigger come from `parameters.json` unless
+they are given on the command line or in the YAML file; the number of UEs, the interval and the packet size
+always come from `parameters.json`. The scenario is not stored with the traces: pass the same `--sc` that
+produced them.
+
+## YAML file
+
+The keys are the option names as Python attributes (`int`, `HOInterval`, `ddqn_weights`,
+`ddqn_online_replay_every`, ...). A YAML value replaces the command line one, and keys that are not options
+are ignored. The values are checked like command line ones (unknown algorithms, negative replay period).
 
 ```yaml
-simTime: 20
-nUEs: 10
-seed: 42
-speed: 15.0
-alpha: 8000.0
-beta: 2000.0
+trace: ../traces/2026-11-30_17-41-09
+algorithms: 3GPP_A3,3GPP_REL16_CHO
 Hys: 3.0
 A3Offset: 2.0
 ttt: 0.08
-HOInterval: 0.1
-sc: ../../handover-simulator/scenario/sc.txt
-wp: ../../handover-simulator/waypoints/wp.txt
+workers: 8
 ```
 
----
+## Handover penalty
 
-## Full Parameter Reference
+`PENALTY_DICT = {"Latency": 0.020}` in `handover_sim/cli.py`: after every handover the latency of the new
+serving gNB gets 20 ms more during `--HOInterval` (in proportion for a fraction of an interval). It applies
+to every algorithm. The first attachment of a UE is not a handover and has no penalty.
 
-### General simulation
+## parameters.json
 
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--simTime` | float | `10.0` | Total simulation time in seconds. Set to `0` to derive the duration from the waypoints file. |
-| `--nUEs` | int | `5` | Number of User Equipment nodes simulated. |
-| `--seed` | int | `1234` | Base RNG seed. Each UE gets `seed + ue_index` to ensure independent trajectories. |
-| `--logging` | int | `0` | Set to `1` to enable verbose ns-3 component logging. |
-| `--config` | str | *(none)* | Path to a YAML configuration file. |
-| `--trace` | str | *(none)* | Path to an existing trace folder. When set, ns-3 simulations are skipped and the Python algorithms run directly on the stored traces. |
-
-### Mobility
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--speed` | float | `10.0` | UE speed in m/s. |
-| `--trayectoryTime` | float | `5.0` | Duration of each trajectory segment in seconds. |
-| `--tolerance` | float | `1.0` | Position matching tolerance in meters for the mobility model. |
-| `--wp` | str | `../../handover-simulator/waypoints/wp.txt` | Path to the waypoints file that defines UE movement. |
-
-### Network scenario
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--sc` | str | `../../handover-simulator/scenario/sc.txt` | Path to the scenario definition file. |
-
-### Traffic model
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--packetSize` | int | `1000` | UDP packet size in bytes. |
-| `--bitRate` | int | `380000000` | Offered UDP load in bits/s (≈380 Mbps). |
-| `--MaxPackets` | int | `0` | Maximum number of packets per flow. `0` = unlimited. |
-| `--int` | float | `0.1` | Trace sampling interval in seconds. |
-
-### PHY / error model
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--errorModel` | str | `ns3::NrEesmCcT1` | ns-3 PHY error model. Available options: `ns3::NrEesmCcT1`, `ns3::NrEesmCcT2`, `ns3::NrEesmIrT1`, `ns3::NrEesmIrT2`, `ns3::NrLteMiErrorModel`. |
-
-### 3GPP handover parameters (A3 / CHO)
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--Hys` | float | `5.0` | A3 event hysteresis in dBm. Higher values reduce ping-pong handovers. |
-| `--A3Offset` | float | `3.0` | A3 offset in dBm added to the serving cell RSRP in the event condition. |
-| `--ttt` | float | `0.1` | Time-To-Trigger in seconds. The A3 condition must hold for this duration before a HO is executed. |
-| `--NrMeasureInt` | float | `0.1` | NR measurement reporting interval in seconds. |
-| `--HOInterval` | float | `0.1` | Minimum interval between consecutive handovers (seconds). |
-
-### SBGH parameters
-
-| Argument | Type | Default | Description |
-|----------|------|---------|-------------|
-| `--alpha` | float | `5000.0` | Primary scoring weight. Scales the bandwidth-and-RSRP component of the SBGH score. |
-| `--beta` | float | `1000.0` | Secondary scoring parameter (reserved for future score components). |
-
----
-
-## Error Model Options
-
-| Value | Description |
-|-------|-------------|
-| `ns3::NrEesmCcT1` | Chase Combining, MCS Table 1 (default) |
-| `ns3::NrEesmCcT2` | Chase Combining, MCS Table 2 |
-| `ns3::NrEesmIrT1` | Incremental Redundancy, MCS Table 1 |
-| `ns3::NrEesmIrT2` | Incremental Redundancy, MCS Table 2 |
-| `ns3::NrLteMiErrorModel` | LTE Mutual Information error model |
-
----
-
-## Handover Penalty
-
-The handover penalty is hard-coded in `main.py`:
-
-```python
-penalty_dict["Latency"] = 0.020  # 20 ms latency penalty after each handover
-```
-
-This penalty is applied to the `Latency` metric of the new serving cell for one `HOInterval` after each handover event, modelling the interruption time during the random access procedure.
-
----
-
-## Output
-
-When the simulator finishes, a `parameters.json` snapshot is written inside the trace folder:
+Written in the trace folder after a ns-3 run (this one is the 20-UE trace of the paper reproduction):
 
 ```json
 {
-    "debug": 0,
-    "simTime": 10.0,
+    "debug": false,
+    "simTime": 1000.0,
     "max_packets": 0,
     "seed": 1234,
-    "nUEs": 5,
+    "nUEs": 20,
     "interval": 0.1,
     "errorModel": "ns3::NrEesmCcT1",
-    "tolerance": 1.0,
-    "Hys": 5.0,
+    "tolerance": 1,
+    "Hys": 5,
     "NrMeasureInt": 0.1,
-    "A3Offset": 3.0,
+    "A3Offset": 3,
     "packetSize": 1000,
     "bitRate": 380000000.0,
     "timeToTrigger": 0.1,
@@ -149,4 +107,4 @@ When the simulator finishes, a `parameters.json` snapshot is written inside the 
 }
 ```
 
-This file is read back when `--trace` is used, ensuring exact reproducibility of the high-level simulation.
+With `--trace ... --output OUT` a copy with the handover parameters actually used goes to `OUT`.
